@@ -92,46 +92,38 @@ function nfCursor(svgId,readoutId,kind){
  svg.addEventListener('click',handler);
 }
 nfCursor('moonChart','moonReadout','moon');nfCursor('cloudChart','cloudReadout','cloud');
-// Atmospheric seeing is separate from cloud cover. Use only actual 7Timer! model values.
-let nfSeeingRequest=0, nfSeeingCache=new Map();
+// Seeing forecast is fetched server-side by GitHub Actions, not by Safari.
+let nfSeeingRequest=0, nfSeeingCache=null;
 async function nfLoadSeeing(){
  const token=++nfSeeingRequest,p=places[active];
- $('seeing').textContent='Checking…';$('seeingDetail').textContent='Checking atmospheric turbulence forecast (7Timer!)';
+ $('seeing').textContent='Checking…';$('seeingDetail').textContent='Reading published atmospheric seeing forecast';
  const evening=currentEvening(),chosen=new Date(evening.getTime()+(+$('timeSlider').value)*60000);
- const key=`${p.lat},${p.lon}`;
  try{
-  let payload=nfSeeingCache.get(key);
-  if(!payload||Date.now()-payload.fetched>30*60000){
-   const params=`lon=${encodeURIComponent(p.lon)}&lat=${encodeURIComponent(p.lat)}&ac=0&unit=metric&output=json&tzshift=0`;
-   let lastError;
-   for(const host of ['https://www.7timer.info/bin/astro.php','https://7timer.info/bin/astro.php']){
-    const controller=new AbortController(),timeout=setTimeout(()=>controller.abort(),12000);
-    try{
-     const response=await fetch(`${host}?${params}`,{signal:controller.signal,cache:'no-store'});
-     if(!response.ok)throw Error(`HTTP ${response.status}`);
-     const data=await response.json();
-     if(!Array.isArray(data.dataseries)||!data.dataseries.length)throw Error('empty forecast');
-     payload={data,fetched:Date.now()};nfSeeingCache.set(key,payload);break;
-    }catch(e){lastError=e;}finally{clearTimeout(timeout)}
-   }
-   if(!payload)throw lastError||Error('service unavailable');
+  if(!nfSeeingCache||Date.now()-nfSeeingCache.fetched>10*60000){
+   const res=await fetch('./data/seeing.json?ts='+Math.floor(Date.now()/600000),{cache:'no-store'});
+   if(!res.ok)throw Error('forecast file not published');
+   nfSeeingCache={data:await res.json(),fetched:Date.now()};
   }
   if(token!==nfSeeingRequest)return;
-  const {data}=payload,init=String(data.init||'');
-  if(!/^\d{10}$/.test(init))throw Error('forecast time missing');
+  const key=Math.abs(p.lat+28.05)<0.002&&Math.abs(p.lon-152.55)<0.002?'lake-moogerah':Math.abs(p.lat+27.516)<0.002&&Math.abs(p.lon-153.015)<0.002?'yeronga-brisbane':null;
+  if(!key)throw Error('location not configured');
+  const forecast=nfSeeingCache.data.sites?.[key];
+  if(!forecast)throw Error('forecast not yet available');
+  const init=String(forecast.init||'');
+  if(!/^\d{10}$/.test(init))throw Error('invalid forecast timestamp');
   const base=Date.UTC(+init.slice(0,4),+init.slice(4,6)-1,+init.slice(6,8),+init.slice(8,10));
-  const rows=data.dataseries.filter(r=>Number.isFinite(Number(r.seeing))&&Number(r.seeing)>=1&&Number(r.seeing)<=8);
-  if(!rows.length)throw Error('no seeing data');
+  const rows=forecast.dataseries.filter(r=>Number.isFinite(+r.seeing)&&+r.seeing>=1&&+r.seeing<=8);
+  if(!rows.length)throw Error('no seeing readings');
   const row=rows.reduce((best,r)=>Math.abs(base+r.timepoint*3600000-chosen.getTime())<Math.abs(base+best.timepoint*3600000-chosen.getTime())?r:best);
   const forecastTime=base+row.timepoint*3600000;
-  if(Math.abs(forecastTime-chosen.getTime())>3*3600000)throw Error('outside forecast period');
-  const index=Number(row.seeing);
-  $('seeing').textContent=`${index}/8`;
-  $('seeingDetail').textContent=`7Timer! atmospheric seeing index · forecast ${new Date(forecastTime).toLocaleTimeString('en-AU',{hour:'2-digit',minute:'2-digit',hour12:false,timeZone:'Australia/Brisbane'})} AEST · not arcseconds`;
- }catch(e){if(token!==nfSeeingRequest)return;$('seeing').textContent='Unavailable';$('seeingDetail').textContent='No verified seeing forecast available. Cloud cover is not used as a substitute.';}
+  if(Math.abs(forecastTime-chosen.getTime())>3*3600000||Math.abs(Date.now()-base)>5*86400000)throw Error('outside forecast range');
+  const index=+row.seeing;
+  $('seeing').textContent=index+'/8';
+  $('seeingDetail').textContent='7Timer! model seeing index · '+new Date(forecastTime).toLocaleString('en-AU',{day:'numeric',month:'short',hour:'2-digit',minute:'2-digit',hour12:false,timeZone:'Australia/Brisbane'})+' AEST · higher is better; not arcseconds';
+ }catch(e){if(token!==nfSeeingRequest)return;$('seeing').textContent='Unavailable';$('seeingDetail').textContent=e.message==='location not configured'?'Seeing feed currently covers Lake Moogerah and Yeronga only.': 'No current 7Timer! forecast published yet. Cloud cover is not a substitute.';}
 }
 const nfOriginalUpdate=update;
 update=async function(){nfLoadSeeing();return nfOriginalUpdate()};
 nfLoadSeeing();
-$('timeSlider').addEventListener('change',nfLoadSeeing);
+$('timeSlider').addEventListener('input',nfLoadSeeing);
 </script></body></html>
