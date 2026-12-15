@@ -92,34 +92,46 @@ function nfCursor(svgId,readoutId,kind){
  svg.addEventListener('click',handler);
 }
 nfCursor('moonChart','moonReadout','moon');nfCursor('cloudChart','cloudReadout','cloud');
-// Actual atmospheric seeing: request 7Timer astronomy model. Its ordinal index is not arcseconds.
-let nfSeeingRequest=0;
+// Atmospheric seeing is separate from cloud cover. Use only actual 7Timer! model values.
+let nfSeeingRequest=0, nfSeeingCache=new Map();
 async function nfLoadSeeing(){
  const token=++nfSeeingRequest,p=places[active];
- $('seeing').textContent='Checking…';$('seeingDetail').textContent='7Timer! atmospheric seeing model';
+ $('seeing').textContent='Checking…';$('seeingDetail').textContent='Checking atmospheric turbulence forecast (7Timer!)';
+ const evening=currentEvening(),chosen=new Date(evening.getTime()+(+$('timeSlider').value)*60000);
+ const key=`${p.lat},${p.lon}`;
  try{
-  const controller=new AbortController();const timeout=setTimeout(()=>controller.abort(),8500);
-  let response;
-  try{response=await fetch(`https://www.7timer.info/bin/astro.php?lon=${encodeURIComponent(p.lon)}&lat=${encodeURIComponent(p.lat)}&ac=0&unit=metric&output=json&tzshift=0`,{signal:controller.signal,cache:'no-store'});}finally{clearTimeout(timeout)}
-  if(!response.ok)throw Error('service unavailable');
-  const payload=await response.json();if(token!==nfSeeingRequest)return;
-  const rows=payload.dataseries;
-  if(!Array.isArray(rows)||!rows.length)throw Error('no seeing values');
-  const evening=currentEvening();const chosen=new Date(evening.getTime()+(+ $('timeSlider').value)*60000);
-  const init=String(payload.init||'');
-  let base;if(/^\d{10}$/.test(init))base=new Date(Date.UTC(+init.slice(0,4),+init.slice(4,6)-1,+init.slice(6,8),+init.slice(8,10)));
-  const candidate=rows.filter(r=>Number.isFinite(r.seeing));if(!candidate.length)throw Error('no seeing index');
-  let row=base?candidate.reduce((best,r)=>Math.abs(base.getTime()+r.timepoint*3600000-chosen.getTime())<Math.abs(base.getTime()+best.timepoint*3600000-chosen.getTime())?r:best):candidate[0];
-  if(base&&Math.abs(base.getTime()+row.timepoint*3600000-chosen.getTime())>6*3600000)throw Error('no forecast for selected time');
+  let payload=nfSeeingCache.get(key);
+  if(!payload||Date.now()-payload.fetched>30*60000){
+   const params=`lon=${encodeURIComponent(p.lon)}&lat=${encodeURIComponent(p.lat)}&ac=0&unit=metric&output=json&tzshift=0`;
+   let lastError;
+   for(const host of ['https://www.7timer.info/bin/astro.php','https://7timer.info/bin/astro.php']){
+    const controller=new AbortController(),timeout=setTimeout(()=>controller.abort(),12000);
+    try{
+     const response=await fetch(`${host}?${params}`,{signal:controller.signal,cache:'no-store'});
+     if(!response.ok)throw Error(`HTTP ${response.status}`);
+     const data=await response.json();
+     if(!Array.isArray(data.dataseries)||!data.dataseries.length)throw Error('empty forecast');
+     payload={data,fetched:Date.now()};nfSeeingCache.set(key,payload);break;
+    }catch(e){lastError=e;}finally{clearTimeout(timeout)}
+   }
+   if(!payload)throw lastError||Error('service unavailable');
+  }
+  if(token!==nfSeeingRequest)return;
+  const {data}=payload,init=String(data.init||'');
+  if(!/^\d{10}$/.test(init))throw Error('forecast time missing');
+  const base=Date.UTC(+init.slice(0,4),+init.slice(4,6)-1,+init.slice(6,8),+init.slice(8,10));
+  const rows=data.dataseries.filter(r=>Number.isFinite(Number(r.seeing))&&Number(r.seeing)>=1&&Number(r.seeing)<=8);
+  if(!rows.length)throw Error('no seeing data');
+  const row=rows.reduce((best,r)=>Math.abs(base+r.timepoint*3600000-chosen.getTime())<Math.abs(base+best.timepoint*3600000-chosen.getTime())?r:best);
+  const forecastTime=base+row.timepoint*3600000;
+  if(Math.abs(forecastTime-chosen.getTime())>3*3600000)throw Error('outside forecast period');
   const index=Number(row.seeing);
-  if(index<1||index>8)throw Error('invalid index');
   $('seeing').textContent=`${index}/8`;
-  $('seeingDetail').textContent='7Timer! seeing index (1 = steadier, 8 = more turbulent); model forecast, not arcseconds';
- }catch(e){if(token!==nfSeeingRequest)return;$('seeing').textContent='Unavailable';$('seeingDetail').textContent='7Timer! could not be reached or has no forecast · '+e.message;}
+  $('seeingDetail').textContent=`7Timer! atmospheric seeing index · forecast ${new Date(forecastTime).toLocaleTimeString('en-AU',{hour:'2-digit',minute:'2-digit',hour12:false,timeZone:'Australia/Brisbane'})} AEST · not arcseconds`;
+ }catch(e){if(token!==nfSeeingRequest)return;$('seeing').textContent='Unavailable';$('seeingDetail').textContent='No verified seeing forecast available. Cloud cover is not used as a substitute.';}
 }
 const nfOriginalUpdate=update;
 update=async function(){nfLoadSeeing();return nfOriginalUpdate()};
-// The original update() is called at startup above. Also start seeing on first load.
 nfLoadSeeing();
 $('timeSlider').addEventListener('change',nfLoadSeeing);
 </script></body></html>
